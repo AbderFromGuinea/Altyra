@@ -1,0 +1,321 @@
+### Development Plan for Altyra App
+
+The plan assumes a MVP (Minimum Viable Product) launch in 8-12 weeks for a solo developer or small team, scaling to full features. We'll prioritize user authentication, core AI tools (pitch deck/legal doc generation), dashboard, and payments. Security (GDPR/NDPR compliance for Africa), scalability, and mobile responsiveness are key.
+
+#### 1. Tech Stack
+- **Frontend**: React.js (for dynamic UI), Tailwind CSS (for the clean, blue-themed design in screenshots), React Router (navigation), Redux or Context API (state management).
+- **Backend**: Node.js with Express.js (API server), MongoDB (NoSQL database for user data, documents, pitches).
+- **AI Integration**: Mistral(for generating pitch decks, legal docs, market insights). Use LangChain for chaining prompts (e.g., idea input → analysis → output).
+- **Authentication**: JWT with Passport.js; integrate Google/OAuth for easy sign-up.
+
+Why this stack? It's modern, scalable, cost-effective, and aligns with AI-heavy features. Total estimated cost for MVP: $500-1000/mo (hosting, APIs).
+
+#### 2. System Architecture
+High-level overview (text diagram):
+
+```
+[User Browser] <-> [Frontend: React App] <-> [Backend: Express API] <-> [Database: MongoDB]
+                           |                        |
+                           |                        +--> [AI Services: Grok/OpenAI] (for generation)
+                           |                        |
+                           +--> [External APIs]     +--> [Storage: AWS S3] (PDFs, exports)
+                                      |                        |
+                                      +--> Official Registries (e.g., CAC Nigeria API for legal data)
+                                      +--> Stripe (Payments)
+                                      +--> Email/SMS Services (Twilio for Africa-specific notifications)
+```
+
+- **Frontend**: Handles UI rendering (e.g., dashboard with sections like "Pitch Deck Generator", "Legal Guide"). Uses API calls for data.
+- **Backend**: Manages business logic, auth, AI prompts, data processing. E.g., POST /generate-pitch receives idea description, calls AI, saves to DB.
+- **Database Schema** (MongoDB collections):
+  - Users: { _id, email, subscriptionTier, trialUsed }
+  - Pitches: { userId, ideaDescription, generatedDeck: JSON/PDF link }
+  - LegalDocs: { userId, country, generatedDocs: array of PDFs }
+  - Networks: { userId, mentors: array, events: array }
+- **Scalability**: Use microservices later (e.g., separate AI worker). Cloud: AWS EC2 for backend, Vercel for frontend.
+- **Security**: HTTPS, input sanitization, rate limiting (to prevent AI abuse), Africa-specific compliance (e.g., data localization).
+
+#### 3. Directory Structure with File Name Examples
+Organized for modularity.
+
+**Frontend (React App - ./frontend)**:
+```
+src/
+├── assets/               # Images, icons from screenshots (e.g., logo.png)
+├── components/           # Reusable UI
+│   ├── Button.js         # e.g., "Start Free Trial" button
+│   ├── Card.js           # For feature cards like "Mentorship Programs"
+│   ├── Dashboard.js      # Main user dashboard
+│   └── Navbar.js         # Top nav: Features, Pricing, Support, Sign In
+├── pages/                # Routed pages
+│   ├── Home.js           # Landing: "Transform Your Ideas..."
+│   ├── Network.js        # "Connect with Your Expert Network"
+│   ├── MarketAnalysis.js # "Comprehensive Market Analysis Tools" api call
+│   ├── PitchDeck.js      # "Create Your Winning Pitch Deck" api call
+│   ├── Legal.js          # "Navigate Legal Requirements" api call
+│   ├── Pricing.js        # Subscription plans 29$ / 49$ / entreprise
+│   └── Login.js          # Auth page
+├── services/             # API calls
+│   ├── api.js            # Axios instance for backend calls
+│   └── aiService.js      # Wrapper for AI API (e.g., generatePitch)
+├── store/                # Redux (if used)
+│   └── userSlice.js
+├── App.js                # Root component with routes
+├── index.js              # Entry point
+└── tailwind.config.js    # Custom blue theme
+```
+
+**Backend (Node.js - ./backend)**:
+```
+src/
+├── controllers/          # Business logic
+│   ├── authController.js # Login/register
+│   ├── pitchController.js# Generate pitch deck
+│   ├── legalController.js# Generate legal docs
+│   └── paymentController.js # Stripe webhooks
+├── models/               # MongoDB schemas
+│   ├── User.js
+│   ├── Pitch.js
+│   └── LegalDoc.js
+├── routes/               # API endpoints
+│   ├── authRoutes.js     # /api/auth/login
+│   ├── pitchRoutes.js    # /api/pitch/generate
+│   └── paymentRoutes.js  # /api/payment/subscribe
+├── services/             # Helpers
+│   ├── aiService.js      # Calls to Grok/OpenAI
+│   └── emailService.js   # Send confirmation emails
+├── config/               # Env vars, DB connect
+│   └── db.js
+├── middleware/           # Auth checks
+│   └── authMiddleware.js
+├── app.js                # Express setup
+└── server.js             # Entry point
+```
+
+**Root**:
+- .env (secrets: API keys, DB URI)
+- package.json (dependencies: express, mongoose, openai, stripe)
+- docker-compose.yml (for local dev)
+
+#### 4. Key Features and Main Function Snippets
+Focus on core: Auth, AI Generation, Dashboard, Payments. Snippets are high-level; full code would be expanded.
+
+**Feature 1: User Authentication (Backend - authController.js)**
+Handles sign-up, login, trial (3 free uses as per story).
+
+Snippet:
+```javascript
+// authController.js
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+exports.register = async (req, res) => {
+  const { email, password } = req.body;
+  try {
+    const user = new User({ email, password: hashedPassword, trialUsed: 0 });
+    await user.save();
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+    res.json({ token });
+  } catch (err) {
+    res.status(500).json({ error: 'Registration failed' });
+  }
+};
+```
+
+**Feature 2: Pitch Deck Generation (Backend - pitchController.js, integrates AI)**
+User inputs idea; AI generates deck (guided prompts, templates, suggestions as in screenshot).
+
+Snippet:
+```javascript
+// pitchController.js
+const openai = require('openai');
+const ai = new openai.OpenAI({ apiKey: process.env.OPENAI_KEY });
+
+exports.generatePitch = async (req, res) => {
+  const { ideaDescription, sector } = req.body;
+  const user = req.user; // From auth middleware
+  if (user.trialUsed >= 3 && user.subscriptionTier === 'free') return res.status(403).json({ error: 'Trial limit reached' });
+
+  try {
+    const prompt = `Generate a 10-slide pitch deck for an African startup in ${sector}. Idea: ${ideaDescription}. Include problem, solution, market analysis, team. Output as JSON.`;
+    const response = await ai.chat.completions.create({
+      model: 'gpt-4',
+      messages: [{ role: 'user', content: prompt }]
+    });
+    const deckJson = JSON.parse(response.choices[0].message.content);
+    // Save to DB and generate PDF (e.g., via pdfkit)
+    const pitch = new Pitch({ userId: user._id, generatedDeck: deckJson });
+    await pitch.save();
+    user.trialUsed += 1;
+    await user.save();
+    res.json({ deck: deckJson, pdfLink: 's3-url-to-pdf' });
+  } catch (err) {
+    res.status(500).json({ error: 'Generation failed' });
+  }
+};
+```
+
+**Feature 3: Legal Document Generation (Similar to Pitch, legalController.js)**
+Pulls from official data (e.g., via APIs like CAC Nigeria), generates compliant docs.
+
+Snippet:
+```javascript
+// legalController.js
+exports.generateLegalDoc = async (req, res) => {
+  const { country, businessType } = req.body;
+  // Fetch official data (e.g., browse_page tool for registries)
+  const prompt = `Generate business registration docs for ${businessType} in ${country} (Africa-focused). Include templates for IP, contracts. Conform to local regs.`;
+  // Similar AI call as above, save to DB, return PDF.
+};
+```
+
+**Feature 4: Networking Dashboard (Frontend - Network.js)**
+Displays mentors, events; real-time chat.
+
+Snippet (React):
+```jsx
+// Network.js
+import React, { useEffect, useState } from 'react';
+import api from '../services/api';
+
+const Network = () => {
+  const [mentors, setMentors] = useState([]);
+  useEffect(() => {
+    api.get('/api/network/mentors').then(res => setMentors(res.data));
+  }, []);
+  return (
+    <div className="grid grid-cols-2 gap-4">
+      {mentors.map(mentor => <Card key={mentor.id} title={mentor.name} description={mentor.expertise} />)}
+    </div>
+  );
+};
+```
+
+**Feature 5: Subscription Payments (Backend - paymentController.js)**
+Handles Stripe checkout.
+
+Snippet:
+```javascript
+// paymentController.js
+const stripe = require('stripe')(process.env.STRIPE_KEY);
+
+exports.subscribe = async (req, res) => {
+  const { tier } = req.body; // 'starter' or 'pro'
+  const session = await stripe.checkout.sessions.create({
+    payment_method_types: ['card'],
+    line_items: [{ price: tier === 'starter' ? 'price_starter_id' : 'price_pro_id', quantity: 1 }],
+    mode: 'subscription',
+    success_url: 'https://app.ideaforge.com/success',
+    cancel_url: 'https://app.ideaforge.com/cancel',
+  });
+  res.json({ id: session.id });
+};
+```
+
+#### 5. Development Phases
+- **Phase 1 (Week 1-2)**: Setup (stack install, auth, DB). Build landing/home pages from screenshots.
+- **Phase 2 (Week 3-5)**: Core Features (AI integrations for pitch/legal/market). Test with mock data.
+- **Phase 3 (Week 6-8)**: Dashboard, Networking, Payments. UI polish (match blue/light theme).
+- **Phase 4 (Week 9-10)**: Testing, Security Audit. Integrate Africa-specific APIs (e.g., for legal data).
+- **Phase 5 (Week 11-12)**: Deployment, Beta Launch. Monitor with Analytics (Google Analytics).
+
+#### 6. Deployment and Maintenance
+- **Hosting**: Frontend on Vercel (free tier), Backend on Heroku/AWS. DB on MongoDB Atlas.
+- **CI/CD**: GitHub Actions for auto-deploy on push.
+- **Monitoring**: Sentry for errors, Stripe Dashboard for payments.
+- **Post-Launch**: Add features like incubator APIs, mobile app (React Native), analytics for user growth.
+- **Cost Estimate**: Development time ~300 hours. Ongoing: $100/mo (AI credits, hosting).
+
+Start with the frontend, once you made the main page show me and ask to continue , ask question when not sure about something and use this copywriting for landing page : [Section Héro]
+Titre
+🚀 De l’idée à “Prêt pour les investisseurs” en 21 jours — grâce à notre boîte à outils propulsée par l’IA, spécialement conçue pour les entrepreneurs africains.
+
+Sous-titre
+Oubliez les mois perdus entre formalités juridiques, pitch decks approximatifs et démarches interminables.
+Nous prenons en charge la complexité, vous vous concentrez sur l’essentiel : la croissance.
+
+CTA Principal
+✅ Lancez Votre Projet Aujourd’hui
+
+CTA Secondaire
+🤝 Incubateurs & ONG → Devenez Partenaire
+
+[Intro – Le Problème]
+Créer une entreprise en Afrique est une aventure passionnante… jusqu’à ce que la réalité frappe :
+
+⏳ Semaines entières perdues dans la paperasse administrative
+📑 Mois de recherche pour construire un pitch solide
+🔄 Allers-retours sans fin avec avocats et administrations
+❌ Et quand tout est enfin prêt… la dynamique est déjà retombée.
+
+[Vision & Promesse]
+Et si…
+
+Vos documents juridiques étaient finalisés en quelques jours
+
+Vous obteniez un pitch deck professionnel en un clic
+
+Vous accédiez immédiatement à des financements et à un réseau de mentors
+
+Le tout via des outils conçus pour les marchés africains et conformes aux standards internationaux
+
+C’est exactement ce que nous avons créé.
+
+[Notre Histoire]
+*"Après l’université, j’avais des dizaines d’idées et je me suis lancé dans le développement d’applications.
+J’ai participé à des concours, présenté des projets, essayé de lancer seul… et j’ai échoué plus d’une fois.
+
+J’ai compris que les fondateurs africains ne manquent ni de talent ni d’ambition — ils perdent simplement un temps précieux dans les démarches administratives, la préparation de documents pour investisseurs et la recherche d’accompagnement adapté.
+
+En réalité, j’avais déjà développé des outils capables d’automatiser ces étapes : génération de documents juridiques, création de pitch decks… Alors je me suis dit : pourquoi ne pas tout réunir dans une seule plateforme ?
+
+Une solution qui offrirait à n’importe quel porteur de projet un accès rapide aux investisseurs.
+
+C’est ainsi qu’est né [Nom du Produit] : l’outil que j’aurais rêvé d’avoir à mes débuts."*
+
+[Comment ça marche ?]
+1️⃣ Les Fondations Légales Simplifiées
+Notre IA extrait automatiquement les données officielles, génère vos documents et prévient les erreurs coûteuses.
+
+2️⃣ Un Pitch Deck Professionnel
+Décrivez votre idée → obtenez un pitch complet, percutant et adapté à votre secteur.
+
+3️⃣ Croissance & Réseau
+Accédez à des mentors, partenaires financiers et ressources stratégiques pour accélérer votre développement.
+
+[À qui s’adresse cette solution ?]
+🚀 Créateurs de leur première entreprise
+📈 PME en phase de croissance
+🤝 Incubateurs & ONG accompagnant des startups
+
+[Crédibilité & Preuves]
+✅ Données vérifiées via registres officiels
+✅ Conformité avec les réglementations locales
+✅ Déjà déployé dans plusieurs pays africains
+✅ API professionnelle dédiée aux incubateurs et ONG
+
+[Offre & Tarifs]
+💼 Pour Entrepreneurs Individuels
+
+Starter → 290.OOO GNF/mois
+
+Pro → 490.000 $/mois (juridique + pitch + mentorat)
+
+🏢 Pour Incubateurs & ONG (sur mesure)
+
+Plateforme marque blanche
+
+Accès API
+
+Formation et accompagnement
+
+5 000 000 à 20 000 000 GNF/mois selon usage
+
+CTA Offre
+🚀 Commencez dès aujourd’hui — Soyez prêt pour les investisseurs plus vite que jamais
+
+[Dernier Appel]
+Vous n’avez pas à perdre 6 mois à tout faire seul.
+Altyra vous donne les mêmes atouts que les grandes entreprises : rapidité, fiabilité et accès aux bons réseaux — adaptés à votre réalité.
+
+💡 Le moment, c’est maintenant. Passez à l’action et commencez à bâtir votre succès dès aujourd’hui.
